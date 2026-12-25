@@ -94,24 +94,18 @@ class MaxAPI:
     # ---------------------------------------------------------
 
     async def send_product(self, chat_id: str, product, image_paths: list = None):
-        """Отправка товара в чат — текст + фото.
-        image_paths — список URL изображений (например, от ImgBB).
-        """
+        """Отправка товара в чат — текст + фото по URL (без загрузки в MAX)."""
         attachments = []
 
-        # Скачиваем и загружаем фото в MAX
+        # Добавляем фото по URL напрямую (MAX API поддерживает внешние URL)
         if image_paths:
             for image_url in image_paths[:11]:  # Максимум 11 фото
-                try:
-                    logger.info("Начинаю загрузку фотографии: %s", image_url)
-                    token = await self.upload_image(image_url)
+                if isinstance(image_url, str) and image_url.startswith("http"):
                     attachments.append({
                         "type": "image",
-                        "payload": {"token": token},
+                        "payload": {"url": image_url},
                     })
-                    logger.info("Фотография успешно загружена")
-                except Exception:
-                    logger.exception("Ошибка загрузки фотографии: %s", image_url)
+                    logger.info("Добавлено фото по URL: %s", image_url)
 
         # Формируем текст сообщения
         text = f"🔥 {product.title}\n\n"
@@ -139,7 +133,7 @@ class MaxAPI:
         return result
 
     # ---------------------------------------------------------
-    # ЗАГРУЗКА ИЗОБРАЖЕНИЙ
+    # ЗАГРУЗКА ИЗОБРАЖЕНИЙ (оставлено на случай использования в других местах)
     # ---------------------------------------------------------
 
     async def upload_image(self, image_source) -> str:
@@ -157,7 +151,6 @@ class MaxAPI:
 
     async def _upload_file(self, file_path: Path) -> str:
         """Двухэтапная загрузка файла в MAX."""
-        # Шаг 1: получаем URL для загрузки
         upload_response = await self.request(
             "POST", "/uploads", params={"type": "image"}
         )
@@ -165,7 +158,6 @@ class MaxAPI:
         if not upload_url:
             raise RuntimeError(f"Не получен URL для загрузки: {upload_response}")
 
-        # Шаг 2: загружаем файл на полученный URL
         async with httpx.AsyncClient(verify=False, timeout=60.0) as client:
             with open(file_path, "rb") as f:
                 response = await client.post(
@@ -175,7 +167,6 @@ class MaxAPI:
             response.raise_for_status()
             result = response.json()
 
-        # Возвращаем токен
         if isinstance(result, dict):
             return (
                 result.get("token")
