@@ -21,7 +21,7 @@ class MaxAPI:
         # Риск минимален: бот общается только с platform-api2.max.ru
         self.client = httpx.AsyncClient(
             base_url=self.BASE_URL,
-            headers={"Authorization": f"Bearer {self.token}"},
+            headers={"Authorization": self.token},,
             verify=False,
             timeout=30.0,
         )
