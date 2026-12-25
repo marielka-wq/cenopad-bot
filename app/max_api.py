@@ -27,9 +27,18 @@ class MaxAPI:
 
     async def request(self, method: str, path: str, **kwargs) -> dict:
         logger.info("HTTP Request: %s %s", method.upper(), path)
-        response = await self.client.request(method, path, **kwargs)
-        response.raise_for_status()
-        return response.json()
+        try:
+            response = await self.client.request(method, path, **kwargs)
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as e:
+            # Логируем тело ответа при ошибке для отладки
+            logger.error(
+                "HTTP Error %s: %s",
+                e.response.status_code,
+                e.response.text[:500],
+            )
+            raise
 
     # ---------------------------------------------------------
     # LONG POLLING
@@ -51,9 +60,7 @@ class MaxAPI:
         notification: str = None,
         message: dict = None,
     ):
-        """Ответ на нажатие кнопки. Пока используем простой текст через notification."""
-        # В MAX API ответ на callback идёт через отдельный механизм.
-        # Для простоты отправляем отдельное сообщение пользователю, если есть notification.
+        """Ответ на нажатие кнопки через notification."""
         if notification:
             logger.info("Callback notification: %s", notification)
         if message:
@@ -65,7 +72,7 @@ class MaxAPI:
     # ---------------------------------------------------------
 
     async def send_user_text(self, user_id: int, text: str, keyboards: list = None):
-        """Отправка текстового сообщения пользователю. user_id — в query-параметрах."""
+        """Отправка текстового сообщения пользователю."""
         data = {"text": text}
         if keyboards:
             data["attachments"] = keyboards
@@ -74,7 +81,7 @@ class MaxAPI:
         )
 
     async def send_text(self, chat_id: str, text: str, attachments: list = None):
-        """Отправка сообщения в чат/канал. chat_id — в query-параметрах."""
+        """Отправка сообщения в чат/канал."""
         data = {"text": text}
         if attachments:
             data["attachments"] = attachments
@@ -87,46 +94,43 @@ class MaxAPI:
     # ---------------------------------------------------------
 
     async def send_product(self, chat_id: str, product, image_paths: list = None):
-        """Отправка карточки товара в чат."""
+        """Отправка товара в чат — текст + фото.
+        image_paths — список URL изображений (например, от ImgBB).
+        """
         attachments = []
 
+        # Скачиваем и загружаем фото в MAX
         if image_paths:
-            for image_path in image_paths:
+            for image_url in image_paths[:11]:  # Максимум 11 фото
                 try:
-                    logger.info("Начинаю загрузку фотографии: %s", image_path)
-                    token = await self.upload_image(image_path)
+                    logger.info("Начинаю загрузку фотографии: %s", image_url)
+                    token = await self.upload_image(image_url)
                     attachments.append({
                         "type": "image",
                         "payload": {"token": token},
                     })
                     logger.info("Фотография успешно загружена")
                 except Exception:
-                    logger.exception("Ошибка загрузки фотографии: %s", image_path)
+                    logger.exception("Ошибка загрузки фотографии: %s", image_url)
 
-        product_data = {
-            "type": "product_card",
-            "payload": {
-                "title": product.title,
-                "description": product.description or "",
-                "price": float(product.price_rub),
-                "currency": "RUB",
-                "quantity": product.available_qty,
-            },
-        }
+        # Формируем текст сообщения
+        text = f"🔥 {product.title}\n\n"
+        if product.description:
+            text += f"{product.description}\n\n"
+        text += f"💰 Цена: {product.price_rub} ₽\n"
+        text += f"📦 В наличии: {product.available_qty} шт."
         if product.compare_url:
-            product_data["payload"]["compare_url"] = product.compare_url
-
-        attachments.append(product_data)
+            text += f"\n\n🔗 Сравнить цену: {product.compare_url}"
 
         data = {
-            "text": f"🔥 {product.title}\n\n💰 {product.price_rub} ₽\n📦 В наличии: {product.available_qty} шт.",
-            "attachments": attachments,
+            "text": text,
+            "attachments": attachments if attachments else None,
         }
 
         logger.info(
             "Публикация товара: id=%s; фотографий=%s",
             product.id,
-            len(image_paths or []),
+            len(attachments),
         )
         result = await self.request(
             "POST", "/messages", json=data, params={"chat_id": chat_id}
@@ -141,7 +145,6 @@ class MaxAPI:
     async def upload_image(self, image_source) -> str:
         """Загрузка изображения в MAX. image_source — путь к файлу или URL."""
         if isinstance(image_source, str) and image_source.startswith("http"):
-            filename = f"{uuid.uuid4().hex}.jpg"
             with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
                 temp_path = Path(tmp.name)
             try:
@@ -153,7 +156,7 @@ class MaxAPI:
         return await self._upload_file(Path(image_source))
 
     async def _upload_file(self, file_path: Path) -> str:
-        """Двухэтапная загрузка файла: получаем URL, затем загружаем бинарник."""
+        """Двухэтапная загрузка файла в MAX."""
         # Шаг 1: получаем URL для загрузки
         upload_response = await self.request(
             "POST", "/uploads", params={"type": "image"}
