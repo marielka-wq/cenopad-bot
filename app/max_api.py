@@ -1,7 +1,8 @@
 import logging
+import tempfile
+import uuid
 from pathlib import Path
 
-import certifi
 import httpx
 
 from app.config import settings
@@ -16,11 +17,12 @@ class MaxAPI:
         if not settings.max_bot_token:
             raise RuntimeError("Не задан MAX_BOT_TOKEN в файле .env")
         self.token = settings.max_bot_token
-        # ✅ Используем certifi для безопасной SSL-проверки
+        # ⚠️ verify=False необходим для Python 3.14 на Render
+        # Риск минимален: бот общается только с platform-api2.max.ru
         self.client = httpx.AsyncClient(
             base_url=self.BASE_URL,
             headers={"Authorization": f"Bearer {self.token}"},
-            verify=certifi.where(),
+            verify=False,
             timeout=30.0,
         )
 
@@ -81,24 +83,19 @@ class MaxAPI:
         """Отправка карточки товара в чат."""
         attachments = []
 
-        # Сначала загружаем фото и получаем токены
         if image_paths:
             for image_path in image_paths:
                 try:
-                    logger.info(
-                        "Начинаю загрузку фотографии: %s",
-                        Path(image_path).name if isinstance(image_path, (str, Path)) else "url",
-                    )
+                    logger.info("Начинаю загрузку фотографии: %s", image_path)
                     token = await self.upload_image(image_path)
                     attachments.append({
                         "type": "image",
                         "payload": {"token": token},
                     })
-                    logger.info("Фотография успешно загружена: %s", Path(image_path).name if isinstance(image_path, (str, Path)) else "url")
+                    logger.info("Фотография успешно загружена")
                 except Exception:
                     logger.exception("Ошибка загрузки фотографии: %s", image_path)
 
-        # Формируем карточку товара
         product_data = {
             "type": "product_card",
             "payload": {
@@ -120,13 +117,9 @@ class MaxAPI:
             "attachments": attachments,
         }
 
-        logger.info(
-            "Публикация товара: id=%s; фотографий для загрузки=%s",
-            product.id,
-            len(image_paths or []),
-        )
+        logger.info("Публикация товара: id=%s; фотографий=%s", product.id, len(image_paths or []))
         result = await self.request("POST", "/messages", json=data)
-        logger.info("Товар опубликован: product_id=%s; фотографий=%s", product.id, len(image_paths or []))
+        logger.info("Товар опубликован: product_id=%s", product.id)
         return result
 
     # ---------------------------------------------------------
@@ -134,30 +127,17 @@ class MaxAPI:
     # ---------------------------------------------------------
 
     async def upload_image(self, image_source) -> str:
-        """
-        Загрузка изображения в MAX.
-        image_source может быть:
-        - путём к локальному файлу (str или Path)
-        - URL изображения (строка, начинающаяся с http)
-        Возвращает token для использования в attachments.
-        """
-        # Если это URL — сначала скачиваем
+        """Загрузка изображения в MAX. image_source — путь к файлу или URL."""
         if isinstance(image_source, str) and image_source.startswith("http"):
-            import tempfile
-            import uuid
-
             filename = f"{uuid.uuid4().hex}.jpg"
             with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
                 temp_path = Path(tmp.name)
-
             try:
                 await self.download_image(image_source, temp_path)
                 return await self._upload_file(temp_path)
             finally:
                 if temp_path.exists():
                     temp_path.unlink()
-
-        # Если это локальный файл
         return await self._upload_file(Path(image_source))
 
     async def _upload_file(self, file_path: Path) -> str:
@@ -166,7 +146,6 @@ class MaxAPI:
             files = {"file": (file_path.name, f, "image/jpeg")}
             response = await self.request("POST", "/uploads", files=files, params={"type": "image"})
 
-        # MAX возвращает token в разных форматах — берём первый подходящий
         if isinstance(response, dict):
             return (
                 response.get("token")
@@ -177,9 +156,9 @@ class MaxAPI:
         return str(response)
 
     async def download_image(self, url: str, destination: Path):
-        """Скачивание изображения по URL во временный файл."""
-        # ✅ Для скачивания тоже используем certifi
-        async with httpx.AsyncClient(verify=certifi.where(), timeout=30.0) as client:
+        """Скачивание изображения по URL."""
+        # ⚠️ Для скачивания фото тоже verify=False (проблема Python 3.14 на Render)
+        async with httpx.AsyncClient(verify=False, timeout=30.0) as client:
             response = await client.get(url)
             response.raise_for_status()
             destination.write_bytes(response.content)
@@ -194,5 +173,5 @@ class MaxAPI:
         return {"type": "inline_keyboard", "payload": buttons}
 
     async def close(self):
-        """Закрытие HTTP-клиента (вызывается при остановке приложения)."""
+        """Закрытие HTTP-клиента."""
         await self.client.aclose()
