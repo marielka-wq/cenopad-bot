@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from datetime import datetime, timezone
+from typing import Optional, Any
 
 from sqlalchemy import (
     String,
@@ -27,19 +30,19 @@ class Product(Base):
     title: Mapped[str] = mapped_column(String(250))
     description: Mapped[str] = mapped_column(Text, default="")
     price_rub: Mapped[float] = mapped_column(Numeric(12, 2))
-    compare_url: Mapped[str | None] = mapped_column(Text, nullable=True)
-    image_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    compare_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    image_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     total_qty: Mapped[int] = mapped_column(Integer)
     available_qty: Mapped[int] = mapped_column(Integer)
     published: Mapped[bool] = mapped_column(Boolean, default=False)
 
-    first_published_at: Mapped[datetime | None] = mapped_column(
+    first_published_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    republished_at: Mapped[datetime | None] = mapped_column(
+    republished_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    max_message_id: Mapped[str | None] = mapped_column(
+    max_message_id: Mapped[Optional[str]] = mapped_column(
         String(128), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -74,7 +77,7 @@ class Booking(Base):
     extended_once: Mapped[bool] = mapped_column(Boolean, default=False)
 
     # Одноразовый токен для перехода из группы в личный чат с ботом.
-    start_token: Mapped[str | None] = mapped_column(
+    start_token: Mapped[Optional[str]] = mapped_column(
         String(64), unique=True, nullable=True, index=True
     )
 
@@ -88,8 +91,8 @@ class Post(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     text: Mapped[str] = mapped_column(Text)
-    image_url: Mapped[str | None] = mapped_column(Text, nullable=True)
-    max_message_id: Mapped[str | None] = mapped_column(
+    image_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    max_message_id: Mapped[Optional[str]] = mapped_column(
         String(128), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -119,7 +122,7 @@ class AdminSession(Base):
         BigInteger, primary_key=True
     )
     state: Mapped[str] = mapped_column(String(50), default="menu")
-    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    data: Mapped[Any] = mapped_column(JSON, default=dict)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=now_utc
     )
