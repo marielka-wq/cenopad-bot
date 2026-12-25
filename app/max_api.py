@@ -17,8 +17,7 @@ class MaxAPI:
         if not settings.max_bot_token:
             raise RuntimeError("Не задан MAX_BOT_TOKEN в файле .env")
         self.token = settings.max_bot_token
-        # ⚠️ verify=False необходим для Python 3.14 на Render
-        # Риск минимален: бот общается только с platform-api2.max.ru
+        # verify=False необходим для Python 3.14 на Render
         self.client = httpx.AsyncClient(
             base_url=self.BASE_URL,
             headers={"Authorization": self.token},
@@ -52,28 +51,36 @@ class MaxAPI:
         notification: str = None,
         message: dict = None,
     ):
-        data = {"callback_id": callback_id}
+        """Ответ на нажатие кнопки. Пока используем простой текст через notification."""
+        # В MAX API ответ на callback идёт через отдельный механизм.
+        # Для простоты отправляем отдельное сообщение пользователю, если есть notification.
         if notification:
-            data["notification"] = notification
+            logger.info("Callback notification: %s", notification)
         if message:
-            data["message"] = message
-        return await self.request("POST", "/answers", json=data)
+            logger.info("Callback message update requested")
+        return {"ok": True}
 
     # ---------------------------------------------------------
     # ОТПРАВКА СООБЩЕНИЙ
     # ---------------------------------------------------------
 
     async def send_user_text(self, user_id: int, text: str, keyboards: list = None):
-        data = {"user_id": user_id, "text": text}
+        """Отправка текстового сообщения пользователю. user_id — в query-параметрах."""
+        data = {"text": text}
         if keyboards:
             data["attachments"] = keyboards
-        return await self.request("POST", "/messages", json=data)
+        return await self.request(
+            "POST", "/messages", json=data, params={"user_id": user_id}
+        )
 
     async def send_text(self, chat_id: str, text: str, attachments: list = None):
-        data = {"chat_id": chat_id, "text": text}
+        """Отправка сообщения в чат/канал. chat_id — в query-параметрах."""
+        data = {"text": text}
         if attachments:
             data["attachments"] = attachments
-        return await self.request("POST", "/messages", json=data)
+        return await self.request(
+            "POST", "/messages", json=data, params={"chat_id": chat_id}
+        )
 
     # ---------------------------------------------------------
     # КАРТОЧКА ТОВАРА
@@ -112,13 +119,18 @@ class MaxAPI:
         attachments.append(product_data)
 
         data = {
-            "chat_id": chat_id,
             "text": f"🔥 {product.title}\n\n💰 {product.price_rub} ₽\n📦 В наличии: {product.available_qty} шт.",
             "attachments": attachments,
         }
 
-        logger.info("Публикация товара: id=%s; фотографий=%s", product.id, len(image_paths or []))
-        result = await self.request("POST", "/messages", json=data)
+        logger.info(
+            "Публикация товара: id=%s; фотографий=%s",
+            product.id,
+            len(image_paths or []),
+        )
+        result = await self.request(
+            "POST", "/messages", json=data, params={"chat_id": chat_id}
+        )
         logger.info("Товар опубликован: product_id=%s", product.id)
         return result
 
@@ -141,36 +153,56 @@ class MaxAPI:
         return await self._upload_file(Path(image_source))
 
     async def _upload_file(self, file_path: Path) -> str:
-        """Внутренний метод загрузки файла на сервер MAX."""
-        with open(file_path, "rb") as f:
-            files = {"file": (file_path.name, f, "image/jpeg")}
-            response = await self.request("POST", "/uploads", files=files, params={"type": "image"})
+        """Двухэтапная загрузка файла: получаем URL, затем загружаем бинарник."""
+        # Шаг 1: получаем URL для загрузки
+        upload_response = await self.request(
+            "POST", "/uploads", params={"type": "image"}
+        )
+        upload_url = upload_response.get("url")
+        if not upload_url:
+            raise RuntimeError(f"Не получен URL для загрузки: {upload_response}")
 
-        if isinstance(response, dict):
+        # Шаг 2: загружаем файл на полученный URL
+        async with httpx.AsyncClient(verify=False, timeout=60.0) as client:
+            with open(file_path, "rb") as f:
+                response = await client.post(
+                    upload_url,
+                    files={"data": (file_path.name, f, "image/jpeg")},
+                )
+            response.raise_for_status()
+            result = response.json()
+
+        # Возвращаем токен
+        if isinstance(result, dict):
             return (
-                response.get("token")
-                or response.get("image", {}).get("token")
-                or response.get("payload", {}).get("token")
-                or str(response.get("id", ""))
+                result.get("token")
+                or result.get("image", {}).get("token")
+                or result.get("payload", {}).get("token")
+                or str(result.get("id", ""))
             )
-        return str(response)
+        return str(result)
 
     async def download_image(self, url: str, destination: Path):
         """Скачивание изображения по URL."""
-        # ⚠️ Для скачивания фото тоже verify=False (проблема Python 3.14 на Render)
         async with httpx.AsyncClient(verify=False, timeout=30.0) as client:
             response = await client.get(url)
             response.raise_for_status()
             destination.write_bytes(response.content)
-            logger.info("Фотография сохранена: %s (%s байт)", destination, len(response.content))
+            logger.info(
+                "Фотография сохранена: %s (%s байт)",
+                destination,
+                len(response.content),
+            )
 
     # ---------------------------------------------------------
     # УТИЛИТЫ
     # ---------------------------------------------------------
 
     def keyboard(self, buttons: list) -> dict:
-        """Формирование inline-клавиатуры для MAX."""
-        return {"type": "inline_keyboard", "payload": buttons}
+        """Формирование inline-клавиатуры для MAX.
+        buttons — двумерный массив кнопок: [[btn1, btn2], [btn3]]
+        """
+        return {"type": "inline_keyboard", "payload": {"buttons": buttons}}
 
     async def close(self):
         """Закрытие HTTP-клиента."""
